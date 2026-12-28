@@ -674,6 +674,97 @@ describe Bump do
       end
     end
 
+    it "keeps the categories and blank lines under the new release" do
+      changes = <<~TEXT
+        ### Added
+
+        - Very Useful Feature
+
+        ## [0.0.1] - 2024-11-29
+
+        ### Added
+
+        - Useful Feature
+      TEXT
+      updated_changelog("## [Unreleased]\n\n" + changes).should ==
+        "## [Unreleased]\n\n## [0.1.0] - #{Time.now.strftime('%Y-%m-%d')}\n\n" + changes
+    end
+
+    it "includes introductory text and all subheadings in a level-three release" do
+      changes = <<~TEXT
+        Highlights
+        #### Added
+        - A
+        ##### Details
+        - B
+        #### Fixed
+        - C
+        ### v0.0.1
+        - D
+      TEXT
+      updated_changelog("## Changelog\n### Next\n" + changes).should == "## Changelog\n### Next\n### v0.1.0\n" + changes
+    end
+
+    it "uses the release heading even when subheadings mention versions" do
+      changes = "### Added\n### Support for 3.2.1\n- A\n#### Changes since 0.0.1\n- B\n## v0.0.1\n"
+      updated_changelog("## Next\n" + changes).should == "## Next\n## v0.1.0\n" + changes
+    end
+
+    it "keeps CRLF and a missing final newline" do
+      changes = "### Support for 0.0.1\r\n- A\r\n\r\n## v0.0.1"
+      updated_changelog("## Next\r\n\r\n" + changes).should == "## Next\r\n\r\n## v0.1.0\r\n\r\n" + changes
+    end
+
+    it "keeps the original spacing when there are no subheadings" do
+      changes = "\n- A\n\n## v0.0.1\n### Added\n- B\n"
+      updated_changelog("## Next\n" + changes).should == "## Next\n## v0.1.0\n" + changes
+    end
+
+    it "keeps the release under Next when a later section mentions a version" do
+      changes = "- new\n### v0.0.1\n- old\n## Migration from 0.9.0\n- notes\n"
+      updated_changelog("## Releases\n### Next\n" + changes).should == "## Releases\n### Next\n### v0.1.0\n" + changes
+    end
+
+    it "keeps the first release without Next when another section follows" do
+      history = "### v0.0.1\n- old\n## Compatibility with 0.8.0\n"
+      updated_changelog("## History\n" + history).should == "## History\n### v0.1.0\n" + history
+    end
+
+    it "finds a release between a numbered category and an unrelated outer heading" do
+      changes = "#### Support for 3.2.1\n- A\n### Version 0.0.1\n- B\n## Package B v0.2.0\n"
+      updated_changelog("## Releases\n### Next\n" + changes).should == "## Releases\n### Next\n### Version 0.1.0\n" + changes
+    end
+
+    it "keeps issue references at the start of a line in the current category" do
+      changes = "### Added\n\n#42 Improve output\n\n## [0.0.1]\n"
+      updated_changelog("## [Unreleased]\n\n" + changes).should == "## [Unreleased]\n\n## [0.1.0]\n\n" + changes
+    end
+
+    it "preserves a version heading's style before a shallower migration guide" do
+      changes = "- new\n### Version: 0.0.1\n- old\n## v1.0.0 migration guide\n- notes\n"
+      bump_with_version("## Releases\n### Next\n" + changes).should == "## Releases\n### Next\n### Version: 0.1.0\n" + changes
+    end
+
+    it "ignores version-like categories above the previous release" do
+      changes = "### 2.0.0 compatibility\n\n#42 Improve output\n\n## [0.0.1]\n- old\n"
+      bump_with_version("## [Unreleased]\n\n" + changes).should == "## [Unreleased]\n\n## [0.1.0]\n\n" + changes
+    end
+
+    it "prefers a sibling of Next when a category starts with the same version" do
+      changes = "### v0.0.1 migration\n- new\n## Version: 0.0.1\n- old\n"
+      bump_with_version("## Next\n" + changes).should == "## Next\n## Version: 0.1.0\n" + changes
+    end
+
+    it "uses the first version heading when the changelog is out of sync" do
+      history = "### MyGem v0.0.0\r\n- old\r\n## v2.0.0 migration guide"
+      bump_with_version("## History\r\n" + history).should == "## History\r\n### MyGem v0.1.0\r\n" + history
+    end
+
+    it "matches a complete version even with multiple digits and other versions in the heading" do
+      history = "## From 111.2.3 and 11.2.30 to v11.2.3\n"
+      bump_with_version(history, "11.2.3").should == "## From 111.2.3 and 11.2.30 to v11.3.0\n" + history
+    end
+
     it "shows error when it cannot find a line" do
       Tempfile.create('test-bump_changelog') do |f|
         f.write <<-TEXT.gsub(/^\s+/, "")
@@ -681,6 +772,23 @@ describe Bump do
         TEXT
         f.close
         Bump::Bump.send(:bump_changelog, f.path, '1.3.0').should == "Unable to find previous version in CHANGELOG.md"
+      end
+    end
+
+    def bump_with_version(content, version = '0.0.1')
+      write "VERSION", version
+      File.binwrite("CHANGELOG.md", content)
+      Bump::Bump.run("minor", changelog: true, commit: false, bundle: false).last.should == 0
+      File.binread("CHANGELOG.md")
+    end
+
+    def updated_changelog(content)
+      Tempfile.create('test-bump_changelog') do |f|
+        f.binmode
+        f.write(content)
+        f.close
+        Bump::Bump.send(:bump_changelog, f.path, '0.1.0').should eq nil
+        File.binread(f.path)
       end
     end
   end

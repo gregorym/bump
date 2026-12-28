@@ -142,7 +142,7 @@ module Bump
           log = Dir["CHANGELOG.md"].first
           return ["Did not find CHANGELOG.md", 1] unless log
 
-          error = bump_changelog(log, next_version)
+          error = bump_changelog(log, next_version, current)
           return [error, 1] if error
 
           open_changelog(log) if options[:changelog] == :editor
@@ -185,27 +185,61 @@ module Bump
         bump(file, current, next_version, options)
       end
 
-      def bump_changelog(file, current)
-        parts = File.read(file).split(/(^##+.*)/) # headlines and their content
-        prev_index = parts.index { |p| p =~ /(^##+.*(\d+\.\d+\.\d+(\.[a-z]+)?).*)/ } # position of previous version
+      def bump_changelog(file, next_version, previous_version = nil)
+        parts = File.read(file).split(/(^##+.*\n?)/) # headings (including line endings) and their content
+        prev_index, section_index, version = changelog_headings(parts, previous_version)
         return "Unable to find previous version in CHANGELOG.md" unless prev_index
 
         # reuse the same style by just swapping the numbers
-        new_heading = parts[prev_index].sub($2, current)
+        new_heading = parts[prev_index].sub(version, next_version)
         # add current date if previous heading used that
         new_heading.sub!(/\d\d\d\d-\d\d-\d\d/, Time.now.strftime('%Y-%m-%d'))
 
-        if prev_index < 2
-          # previous version is first '##' element (no '## Next' present), add line feed after version to avoid
-          # '## v1.0.1## v1.0.0'
-          parts.insert prev_index - 1, new_heading + "\n"
-        else
-          # put our new heading underneath the "Next" heading, which should be above the last version
-          parts.insert prev_index - 1, "\n" + new_heading
+        # Keep the original position for flat changelogs and those without a "Next" heading.
+        insert_at = prev_index - 1
+        if section_index && section_index + 2 < prev_index
+          # Put the whole section under the new heading, matching its leading blank lines.
+          insert_at = section_index + 1
+          blank_lines = parts[insert_at][/\A(?:[ \t]*\r?\n)*/]
+          new_heading = blank_lines + new_heading.chomp + parts[section_index][/\r?\n\z/]
+        elsif !new_heading.end_with?("\n")
+          new_heading << "\n"
         end
-
+        parts.insert insert_at, new_heading
         File.write file, parts.join("")
         nil
+      end
+
+      def changelog_headings(parts, previous_version)
+        previous = /(?<![\d.])#{Regexp.escape(previous_version)}(?!\d|[.-]\w)/ if previous_version
+        sections = {}
+        fallback = nil
+        matching = nil
+        parts.each_with_index do |part, index|
+          if part.match?(/^#(?:\s|$)/) # a top-level heading, not an issue reference like #42
+            break if fallback
+
+            sections.clear
+          end
+          next unless depth = part[/\A##+/]&.size
+
+          sections.delete_if { |level, _| level > depth }
+          sibling = sections[depth]
+          sections[depth] = index
+          next unless version = part[/\d+\.\d+\.\d+(?:\.[a-z]+)?/]
+
+          # Keep the first version heading if the changelog is out of sync.
+          fallback ||= [index, sibling, version]
+          next if previous && !previous.match?(part)
+
+          # A category can mention the same version as the release under Next.
+          candidate = [index, sibling, previous || version]
+          matching ||= candidate
+          next unless sibling && sibling < matching.first
+
+          return candidate if parts[sibling].match?(/\A##+\s+\[?(?:Next|Unreleased)\]?\s*\z/i)
+        end
+        matching || fallback
       end
 
       def commit_message(version, options)
