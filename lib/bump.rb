@@ -215,22 +215,27 @@ module Bump
         sections = {}
         fallback = nil
         matching = nil
-        parts.each_with_index do |part, index|
-          if part.match?(/^#(?:\s|$)/) # a top-level heading, not an issue reference like #42
+
+        # Pair the preamble with the first heading, then each body with the next heading.
+        parts.each_slice(2).with_index do |(content, heading), pair_index|
+          break unless heading
+
+          if content.match?(/^#(?:\s|$)/) # a top-level heading, not an issue reference like #42
             break if fallback
 
             sections.clear
           end
-          next unless depth = part[/\A##+/]&.size
 
+          index = (pair_index * 2) + 1
+          depth = heading[/\A##+/].size
           sections.delete_if { |level, _| level > depth }
           sibling = sections[depth]
           sections[depth] = index
-          next unless version = part[/\d+\.\d+\.\d+(?:\.[a-z]+)?/]
+          next unless version = heading[/\d+\.\d+\.\d+(?:\.[a-z]+)?/]
 
           # Keep the first version heading if the changelog is out of sync.
           fallback ||= [index, sibling, version]
-          next if previous && !previous.match?(part)
+          next if previous && !previous.match?(heading)
 
           # A category can mention the same version as the release under Next.
           candidate = [index, sibling, previous || version]
